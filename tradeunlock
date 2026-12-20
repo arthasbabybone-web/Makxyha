@@ -1,0 +1,485 @@
+-- Strongman Simulator: Trade Unlock (обход TradeBannedPets / LockedPets в трейде)
+-- Клиентский патч ListTradeItems + ручное добавление в активный трейд.
+-- GUI + Unload + сохранение настроек + Anti-AFK. Только свой аккаунт.
+
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local lp = Players.LocalPlayer
+
+local SAVE_FILE = "StrongmanSimulator_trade_unlock.json"
+local GUI_NAME = "SG_TradeUnlock"
+
+local function log(...)
+	local parts = {}
+	for i = 1, select("#", ...) do
+		parts[#parts + 1] = tostring(select(i, ...))
+	end
+	pcall(print, "[TradeUnlock] " .. table.concat(parts, " "))
+end
+
+local okT, Trading = pcall(require, workspace.Lib.Trading.TGSTrading)
+local okPS, PetSystem = pcall(require, workspace.Lib.PetSystem.TGSPetSystem)
+local okItems, TGSItems = pcall(require, workspace.Lib.Items.TGSItems)
+local okCat, ItemCategoryEnum = pcall(require, workspace.Lib.Items.ItemCategoryEnum)
+local okBanned, TradeBanned = pcall(require, workspace.Lib.Trading.TradeBannedPets)
+if not (okT and okPS) then
+	warn("[TradeUnlock] game modules not found (wrong game?)")
+	return
+end
+
+local PetsCategory = Trading.TradeItemCategories and Trading.TradeItemCategories.Pets
+if not PetsCategory then
+	warn("[TradeUnlock] Pets trade category not found")
+	return
+end
+
+local state = { unlock = true }
+
+local function saveConfig()
+	if not writefile then
+		return
+	end
+	local ok, data = pcall(function()
+		return HttpService:JSONEncode({ unlock = state.unlock })
+	end)
+	if ok then
+		pcall(writefile, SAVE_FILE, data)
+	end
+end
+
+local function loadConfig()
+	if not (isfile and readfile) then
+		return
+	end
+	local okF, exists = pcall(isfile, SAVE_FILE)
+	if not (okF and exists) then
+		return
+	end
+	local okR, raw = pcall(readfile, SAVE_FILE)
+	if not (okR and raw) then
+		return
+	end
+	local okD, cfg = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if okD and type(cfg) == "table" and cfg.unlock ~= nil then
+		state.unlock = cfg.unlock ~= false
+	end
+end
+loadConfig()
+
+-- ************************************************************
+-- Unlock: заменяем ListTradeItems у категории Pets
+-- Оригинал: фильтрует TradeBannedPets и LockedPets (это и есть визуальный блок).
+-- Серверный Trade_AddItem эти проверки не делает — достаточно, чтобы пет
+-- появился в списке и AddTradeItem прошёл.
+-- ************************************************************
+local originalListTradeItems = PetsCategory.ListTradeItems
+
+local function listAllPets(player)
+	local owned = PetSystem.GetOwnedPets(player) or {}
+	local list = {}
+	for id, pet in pairs(owned) do
+		if type(pet) == "table" and (pet.Id or id) and pet.Name then
+			list[#list + 1] = {
+				Id = pet.Id or id,
+				Name = pet.Name,
+				Rarity = pet.Rarity,
+				Category = "Pets",
+			}
+		end
+	end
+	return list
+end
+
+local function applyUnlock()
+	if state.unlock then
+		PetsCategory.ListTradeItems = listAllPets
+	else
+		PetsCategory.ListTradeItems = originalListTradeItems
+	end
+end
+applyUnlock()
+
+-- ************************************************************
+-- Активная трейд-сессия (для ручного добавления)
+-- ************************************************************
+local activeSession = nil
+local sessionEvent = ReplicatedStorage:FindFirstChild("Trade_SessionUpdated")
+local sessionConn = nil
+if sessionEvent and sessionEvent:IsA("RemoteEvent") then
+	sessionConn = sessionEvent.OnClientEvent:Connect(function(session)
+		if type(session) ~= "table" then
+			return
+		end
+		local mine = session.RequesterUser == lp or session.ReceiverUser == lp
+		if not mine then
+			return
+		end
+		if session.Status == "Sent" or session.Status == "Accepted" then
+			activeSession = session
+		elseif activeSession and activeSession.Id == session.Id then
+			if session.Status == "Cancelled" or session.Status == "Confirmed" then
+				activeSession = nil
+			end
+		end
+	end)
+end
+
+-- ************************************************************
+-- GUI
+-- ************************************************************
+local parent = nil
+do
+	local okH, h = pcall(function()
+		return gethui and gethui() or nil
+	end)
+	if okH and h then
+		parent = h
+		for _, c in ipairs(h:GetChildren()) do
+			if c.Name == GUI_NAME then
+				c:Destroy()
+			end
+		end
+	else
+		local okC, cg = pcall(function()
+			return game:GetService("CoreGui")
+		end)
+		parent = (okC and cg) or lp:WaitForChild("PlayerGui")
+	end
+end
+
+local function new(class, props, par)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do
+		o[k] = v
+	end
+	if par then
+		o.Parent = par
+	end
+	return o
+end
+
+local gui = new("ScreenGui", {
+	Name = GUI_NAME,
+	ResetOnSpawn = false,
+	IgnoreGuiInset = true,
+	DisplayOrder = 999998,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, parent)
+
+local body = new("Frame", {
+	Size = UDim2.fromOffset(360, 420),
+	Position = UDim2.new(0.5, -180, 0.5, -210),
+	BackgroundColor3 = Color3.fromRGB(24, 26, 33),
+	BorderSizePixel = 0,
+}, gui)
+new("UICorner", { CornerRadius = UDim.new(0, 10) }, body)
+new("UIStroke", { Color = Color3.fromRGB(255, 170, 70), Thickness = 1 }, body)
+
+local header = new("Frame", {
+	Size = UDim2.new(1, 0, 0, 34),
+	BackgroundColor3 = Color3.fromRGB(34, 38, 48),
+	BorderSizePixel = 0,
+}, body)
+new("UICorner", { CornerRadius = UDim.new(0, 10) }, header)
+
+new("TextLabel", {
+	BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(12, 0),
+	Size = UDim2.new(1, -110, 1, 0),
+	Text = "Strongman: Trade Unlock",
+	TextColor3 = Color3.fromRGB(245, 248, 252),
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Font = Enum.Font.GothamBold,
+	TextSize = 15,
+}, header)
+
+local unloadBtn = new("TextButton", {
+	Text = "unload",
+	Size = UDim2.fromOffset(76, 24),
+	Position = UDim2.new(1, -86, 0, 5),
+	BackgroundColor3 = Color3.fromRGB(160, 55, 55),
+	TextColor3 = Color3.fromRGB(255, 255, 255),
+	Font = Enum.Font.GothamBold,
+	TextSize = 13,
+}, header)
+new("UICorner", { CornerRadius = UDim.new(0, 6) }, unloadBtn)
+
+local toggleBtn = new("TextButton", {
+	Position = UDim2.fromOffset(14, 44),
+	Size = UDim2.new(1, -28, 0, 32),
+	BackgroundColor3 = Color3.fromRGB(40, 150, 90),
+	Text = "Разблокировка OP/лок петов в трейде: ВКЛ",
+	TextColor3 = Color3.fromRGB(255, 255, 255),
+	Font = Enum.Font.GothamBold,
+	TextSize = 13,
+}, body)
+new("UICorner", { CornerRadius = UDim.new(0, 6) }, toggleBtn)
+
+local status = new("TextLabel", {
+	BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(14, 84),
+	Size = UDim2.new(1, -28, 0, 44),
+	Text = "",
+	TextColor3 = Color3.fromRGB(180, 220, 200),
+	TextXAlignment = Enum.TextXAlignment.Left,
+	TextYAlignment = Enum.TextYAlignment.Top,
+	Font = Enum.Font.Gotham,
+	TextSize = 12,
+	TextWrapped = true,
+}, body)
+
+local listFrame = new("ScrollingFrame", {
+	Position = UDim2.fromOffset(14, 134),
+	Size = UDim2.new(1, -28, 1, -182),
+	BackgroundColor3 = Color3.fromRGB(32, 35, 45),
+	BorderSizePixel = 0,
+	ScrollBarThickness = 4,
+	CanvasSize = UDim2.new(0, 0, 0, 0),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+}, body)
+new("UICorner", { CornerRadius = UDim.new(0, 6) }, listFrame)
+local layout = new("UIListLayout", {
+	Padding = UDim.new(0, 4),
+	SortOrder = Enum.SortOrder.LayoutOrder,
+}, listFrame)
+new("UIPadding", {
+	PaddingLeft = UDim.new(0, 6),
+	PaddingRight = UDim.new(0, 6),
+	PaddingTop = UDim.new(0, 6),
+	PaddingBottom = UDim.new(0, 6),
+}, listFrame)
+
+local logLabel = new("TextLabel", {
+	BackgroundTransparency = 1,
+	Position = UDim2.new(0, 14, 1, -40),
+	Size = UDim2.new(1, -28, 0, 34),
+	Text = "",
+	TextColor3 = Color3.fromRGB(200, 210, 220),
+	TextXAlignment = Enum.TextXAlignment.Left,
+	TextYAlignment = Enum.TextYAlignment.Top,
+	Font = Enum.Font.Code,
+	TextSize = 11,
+	TextWrapped = true,
+}, body)
+
+local logs = {}
+local function addLog(text)
+	logs[#logs + 1] = os.date("%H:%M:%S") .. " " .. text
+	while #logs > 3 do
+		table.remove(logs, 1)
+	end
+	logLabel.Text = table.concat(logs, "\n")
+end
+
+-- drag
+local dragging, dragStart, startPos
+header.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = true
+		dragStart = input.Position
+		startPos = body.Position
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				dragging = false
+			end
+		end)
+	end
+end)
+UserInputService.InputChanged:Connect(function(input)
+	if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		local d = input.Position - dragStart
+		body.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	end
+end)
+
+local destroyed = false
+local conns = {}
+local function track(c)
+	if c then
+		conns[#conns + 1] = c
+	end
+	return c
+end
+
+local function isHiddenPet(pet)
+	if TradeBanned and TradeBanned[pet.Name] then
+		return "banned"
+	end
+	local okL, locked = pcall(function()
+		return PetSystem.GetLockedPets(lp)
+	end)
+	if okL and type(locked) == "table" then
+		for _, id in ipairs(locked) do
+			if id == pet.Id or id == pet.Name then
+				return "locked"
+			end
+		end
+	end
+	return nil
+end
+
+local function addToTrade(pet)
+	if not activeSession then
+		addLog("нет активной трейд-сессии (открой трейд с игроком)")
+		return
+	end
+	local ok, err = pcall(function()
+		Trading.AddTradeItem(lp, { Id = activeSession.Id }, { Category = "Pets", Id = pet.Id })
+	end)
+	if ok then
+		addLog("добавлен в трейд: " .. pet.Name .. " (" .. tostring(pet.Rarity) .. ")")
+	else
+		addLog("ошибка: " .. tostring(err):sub(1, 120))
+	end
+end
+
+local function refreshList()
+	for _, c in ipairs(listFrame:GetChildren()) do
+		if c:IsA("TextButton") then
+			c:Destroy()
+		end
+	end
+	local okP, owned = pcall(function()
+		return PetSystem.GetOwnedPets(lp)
+	end)
+	local rows = 0
+	if okP and type(owned) == "table" then
+		local list = {}
+		for id, pet in pairs(owned) do
+			if type(pet) == "table" then
+				local mark = isHiddenPet({ Id = pet.Id or id, Name = pet.Name })
+				if mark then
+					list[#list + 1] = { Id = pet.Id or id, Name = pet.Name, Rarity = pet.Rarity, mark = mark }
+				end
+			end
+		end
+		table.sort(list, function(a, b)
+			return tostring(a.Name) < tostring(b.Name)
+		end)
+		for i, pet in ipairs(list) do
+			rows += 1
+			local b = new("TextButton", {
+				LayoutOrder = i,
+				Size = UDim2.new(1, 0, 0, 30),
+				BackgroundColor3 = pet.mark == "banned" and Color3.fromRGB(130, 60, 60) or Color3.fromRGB(70, 70, 90),
+				Text = string.format("%s (%s) [%s]  → в трейд", tostring(pet.Name), tostring(pet.Rarity), pet.mark),
+				TextColor3 = Color3.fromRGB(245, 248, 252),
+				Font = Enum.Font.Gotham,
+				TextSize = 12,
+			}, listFrame)
+			new("UICorner", { CornerRadius = UDim.new(0, 5) }, b)
+			b.MouseButton1Click:Connect(function()
+				addToTrade(pet)
+			end)
+		end
+	end
+	if rows == 0 then
+		local l = new("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 24),
+			BackgroundTransparency = 1,
+			Text = "нет забаненных/залоченных петов в инвентаре",
+			TextColor3 = Color3.fromRGB(150, 160, 175),
+			Font = Enum.Font.Gotham,
+			TextSize = 12,
+		}, listFrame)
+		l.Name = "EmptyHint"
+	end
+end
+
+local function refreshStatus()
+	local owned = PetSystem.GetOwnedPets(lp) or {}
+	local total = 0
+	for _ in pairs(owned) do
+		total += 1
+	end
+	status.Text = string.format(
+		"Патч списка: %s | петов всего: %d\nТрейд: %s",
+		state.unlock and "ВКЛ (banned/locked видны)" or "ВЫКЛ",
+		total,
+		activeSession and ("активен (" .. tostring(activeSession.Status) .. ")") or "нет"
+	)
+	local okB, banned = pcall(function()
+		return require(workspace.Lib.Trading.TradeBannedPets)
+	end)
+	toggleBtn.Text = state.unlock and "Разблокировка OP/лок петов в трейде: ВКЛ" or "Разблокировка OP/лок петов в трейде: ВЫКЛ"
+	toggleBtn.BackgroundColor3 = state.unlock and Color3.fromRGB(40, 150, 90) or Color3.fromRGB(70, 80, 95)
+end
+
+toggleBtn.MouseButton1Click:Connect(function()
+	state.unlock = not state.unlock
+	applyUnlock()
+	saveConfig()
+	refreshStatus()
+	addLog("unlock " .. (state.unlock and "ON" or "OFF"))
+end)
+
+local refreshConn = nil
+if sessionConn then
+	track(sessionConn)
+end
+refreshConn = task.spawn(function()
+	while not destroyed do
+		pcall(refreshStatus)
+		task.wait(0.5)
+	end
+end)
+
+-- Anti-AFK
+local idledConn = nil
+do
+	local okVU, vu = pcall(function()
+		return game:GetService("VirtualUser")
+	end)
+	if okVU and vu and lp.Idled then
+		idledConn = track(lp.Idled:Connect(function()
+			pcall(function()
+				vu:CaptureController()
+				vu:ClickButton2(Vector2.new())
+			end)
+		end))
+	end
+end
+
+local function unload()
+	if destroyed then
+		return
+	end
+	destroyed = true
+	-- restore original filter
+	PetsCategory.ListTradeItems = originalListTradeItems
+	saveConfig()
+	for _, c in ipairs(conns) do
+		pcall(function()
+			c:Disconnect()
+		end)
+	end
+	conns = {}
+	if idledConn then
+		pcall(function()
+			idledConn:Disconnect()
+		end)
+		idledConn = nil
+	end
+	pcall(function()
+		gui:Destroy()
+	end)
+	log("unloaded")
+end
+
+unloadBtn.MouseButton1Click:Connect(unload)
+
+-- если старый экземпляр скрипта висит в genv — выгрузить
+if getgenv and getgenv().__SG_TradeUnlock_Unload then
+	pcall(getgenv().__SG_TradeUnlock_Unload)
+end
+if getgenv then
+	getgenv().__SG_TradeUnlock_Unload = unload
+end
+
+refreshStatus()
+refreshList()
+addLog("загружен | ListTradeItems переопределён=" .. tostring(PetsCategory.ListTradeItems == listAllPets))
