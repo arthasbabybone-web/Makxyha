@@ -1,0 +1,451 @@
+if getgenv and getgenv().__StrongmanGrumzPet_Unload then pcall(getgenv().__StrongmanGrumzPet_Unload) end
+
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+local UserInputService = game:GetService("UserInputService")
+local lp = Players.LocalPlayer
+
+local SAVE_FILE = "StrongmanSimulator_GrumzPet.json"
+local FAKE_PREFIX = "grumzfake_"
+local PET_NAME = "Grumz"
+local PET_RARITY = "Legendary"
+local GUI_NAME = "StrongmanGrumzPetUI"
+
+local okDS, DS = pcall(require, workspace.Lib.Data.TGSDataStore)
+local okSE, SE = pcall(require, workspace.Lib.Data.StatsEnum)
+if not (okDS and okSE) then
+    warn("[GRUMZ] Strongman Simulator modules not found")
+    return
+end
+
+local cfg = { active = true, count = 2 }
+if isfile and readfile then
+    local ok, exists = pcall(isfile, SAVE_FILE)
+    if ok and exists then
+        local okr, content = pcall(readfile, SAVE_FILE)
+        if okr and content then
+            local okd, data = pcall(function()
+                return HttpService:JSONDecode(content)
+            end)
+            if okd and type(data) == "table" then
+                if data.active ~= nil then
+                    cfg.active = data.active == true
+                end
+                if tonumber(data.count) then
+                    cfg.count = math.clamp(math.floor(tonumber(data.count)), 1, 6)
+                end
+            end
+        end
+    end
+end
+
+local function saveCfg()
+    if writefile then
+        pcall(writefile, SAVE_FILE, HttpService:JSONEncode(cfg))
+    end
+end
+
+local function newId()
+    return FAKE_PREFIX .. tostring(math.random(100000, 999999)) .. tostring(math.floor(os.clock() * 1000000) % 1000000)
+end
+
+local function copyTable(t)
+    local out = {}
+    for k, v in pairs(t) do
+        if type(v) == "table" then
+            out[k] = copyTable(v)
+        else
+            out[k] = v
+        end
+    end
+    return out
+end
+
+local function isFakeId(id)
+    return type(id) == "string" and id:sub(1, #FAKE_PREFIX) == FAKE_PREFIX
+end
+
+local function ensureMyFolder()
+    local petsFolder = workspace:FindFirstChild("Pets")
+    if not petsFolder then
+        petsFolder = Instance.new("Folder")
+        petsFolder.Name = "Pets"
+        petsFolder.Parent = workspace
+    end
+    local myFolder = petsFolder:FindFirstChild(lp.Name)
+    if not myFolder then
+        myFolder = Instance.new("Folder")
+        myFolder.Name = lp.Name
+        myFolder.Parent = petsFolder
+    end
+    return myFolder
+end
+
+local function stripFakes()
+    local pets = DS.GetStat(lp, SE.Pets)
+    if type(pets) == "table" then
+        local changed = false
+        for k in pairs(pets) do
+            if isFakeId(k) then
+                pets[k] = nil
+                changed = true
+            end
+        end
+        if changed then
+            DS.SetStat(lp, SE.Pets, pets)
+        end
+    end
+    local eq = DS.GetStat(lp, SE.EquippedPets)
+    if type(eq) == "table" then
+        local out = {}
+        local changed = false
+        for _, id in ipairs(eq) do
+            if isFakeId(id) then
+                changed = true
+            else
+                out[#out + 1] = id
+            end
+        end
+        if changed then
+            DS.SetStat(lp, SE.EquippedPets, out)
+        end
+    end
+    local petsFolder = workspace:FindFirstChild("Pets")
+    local myFolder = petsFolder and petsFolder:FindFirstChild(lp.Name)
+    if myFolder then
+        for _, m in ipairs(myFolder:GetChildren()) do
+            if isFakeId(m.Name) then
+                m:Destroy()
+            end
+        end
+    end
+end
+
+local function spawnModel(id)
+    local petsFolder = RS:FindFirstChild("Pets")
+    local template = petsFolder and petsFolder:FindFirstChild(PET_NAME)
+    if not template then
+        return
+    end
+    local model = template:Clone()
+    model.Name = id
+    if not model.PrimaryPart then
+        for _, d in ipairs(model:GetDescendants()) do
+            if d:IsA("BasePart") then
+                model.PrimaryPart = d
+                break
+            end
+        end
+    end
+    model:SetAttribute("Rarity", PET_RARITY)
+    model:SetAttribute("OriginalName", PET_NAME)
+    local owner = Instance.new("StringValue")
+    owner.Name = "OwnerId"
+    owner.Value = tostring(lp.UserId)
+    owner.Parent = model
+    model.Parent = ensureMyFolder()
+    local sv = Instance.new("StringValue")
+    sv.Name = "ClientComponent_PetFollowPlayer"
+    sv.Value = "PetFollowPlayer"
+    sv.Parent = model
+end
+
+local function selectFakeCard(firstId)
+    local pg = lp:FindFirstChild("PlayerGui")
+    local comp = pg and pg:FindFirstChild("CompanionUI")
+    if not comp then
+        return
+    end
+    local ok, err = pcall(function()
+        local sc = comp:FindFirstChild("ScrollingFrame", true)
+        if not sc then
+            return
+        end
+        local card = sc:FindFirstChild(firstId) or sc:FindFirstChildWhichIsA("TextButton")
+        if card and firesignal then
+            firesignal(card.Activated)
+        end
+    end)
+    if not ok then
+        warn("[GRUMZ] select card failed: " .. tostring(err))
+    end
+end
+
+local function inject()
+    stripFakes()
+    local pets = DS.GetStat(lp, SE.Pets)
+    pets = type(pets) == "table" and copyTable(pets) or {}
+    local eq = DS.GetStat(lp, SE.EquippedPets)
+    eq = type(eq) == "table" and copyTable(eq) or {}
+    local ids = {}
+    local n = math.clamp(math.floor(cfg.count), 1, 6)
+    for i = 1, n do
+        local id = newId()
+        pets[id] = { Id = id, Name = PET_NAME, Title = PET_NAME, Rarity = PET_RARITY }
+        eq[#eq + 1] = id
+        ids[#ids + 1] = id
+    end
+    DS.SetStat(lp, SE.Pets, pets)
+    DS.SetStat(lp, SE.EquippedPets, eq)
+    for _, id in ipairs(ids) do
+        pcall(spawnModel, id)
+    end
+    task.delay(0.4, function()
+        pcall(selectFakeCard, ids[1])
+    end)
+end
+
+local parentGui = (gethui and gethui()) or game:GetService("CoreGui")
+local existing = parentGui:FindFirstChild(GUI_NAME)
+if existing then
+    existing:Destroy()
+end
+local oldGui = lp:WaitForChild("PlayerGui"):FindFirstChild(GUI_NAME)
+if oldGui then
+    oldGui:Destroy()
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = GUI_NAME
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = parentGui
+
+local frame = Instance.new("Frame")
+frame.Name = "Main"
+frame.Size = UDim2.fromOffset(280, 216)
+frame.Position = UDim2.new(1, -300, 0, 90)
+frame.BackgroundColor3 = Color3.fromRGB(18, 18, 20)
+frame.BorderSizePixel = 0
+frame.Parent = gui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = frame
+
+local title = Instance.new("TextLabel")
+title.Name = "Title"
+title.Size = UDim2.new(1, -70, 0, 30)
+title.Position = UDim2.fromOffset(10, 4)
+title.BackgroundTransparency = 1
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.TextColor3 = Color3.fromRGB(240, 240, 240)
+title.Text = "Strongman: Grumz Pet"
+title.Parent = frame
+
+local unloadBtn = Instance.new("TextButton")
+unloadBtn.Name = "Unload"
+unloadBtn.Size = UDim2.fromOffset(54, 22)
+unloadBtn.Position = UDim2.new(1, -60, 0, 7)
+unloadBtn.BackgroundColor3 = Color3.fromRGB(200, 40, 40)
+unloadBtn.BorderSizePixel = 0
+unloadBtn.Font = Enum.Font.GothamBold
+unloadBtn.TextSize = 11
+unloadBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+unloadBtn.Text = "unload"
+unloadBtn.Parent = frame
+local uc = Instance.new("UICorner")
+uc.CornerRadius = UDim.new(0, 5)
+uc.Parent = unloadBtn
+
+local status = Instance.new("TextLabel")
+status.Name = "Status"
+status.Size = UDim2.new(1, -20, 0, 20)
+status.Position = UDim2.fromOffset(10, 36)
+status.BackgroundTransparency = 1
+status.Font = Enum.Font.Gotham
+status.TextSize = 12
+status.TextXAlignment = Enum.TextXAlignment.Left
+status.TextColor3 = Color3.fromRGB(160, 220, 160)
+status.Text = ""
+status.Parent = frame
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Name = "Toggle"
+toggleBtn.Size = UDim2.new(1, -20, 0, 34)
+toggleBtn.Position = UDim2.fromOffset(10, 62)
+toggleBtn.BorderSizePixel = 0
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 13
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.Text = ""
+toggleBtn.Parent = frame
+local tc = Instance.new("UICorner")
+tc.CornerRadius = UDim.new(0, 6)
+tc.Parent = toggleBtn
+
+local minusBtn = Instance.new("TextButton")
+minusBtn.Name = "Minus"
+minusBtn.Size = UDim2.fromOffset(40, 30)
+minusBtn.Position = UDim2.fromOffset(10, 106)
+minusBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 50)
+minusBtn.BorderSizePixel = 0
+minusBtn.Font = Enum.Font.GothamBold
+minusBtn.TextSize = 16
+minusBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+minusBtn.Text = "-"
+minusBtn.Parent = frame
+local mc = Instance.new("UICorner")
+mc.CornerRadius = UDim.new(0, 6)
+mc.Parent = minusBtn
+
+local countLabel = Instance.new("TextLabel")
+countLabel.Name = "Count"
+countLabel.Size = UDim2.new(1, -100, 0, 30)
+countLabel.Position = UDim2.fromOffset(50, 106)
+countLabel.BackgroundTransparency = 1
+countLabel.Font = Enum.Font.GothamBold
+countLabel.TextSize = 13
+countLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+countLabel.Text = "x2"
+countLabel.Parent = frame
+
+local plusBtn = Instance.new("TextButton")
+plusBtn.Name = "Plus"
+plusBtn.Size = UDim2.fromOffset(40, 30)
+plusBtn.Position = UDim2.new(1, -50, 0, 106)
+plusBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 50)
+plusBtn.BorderSizePixel = 0
+plusBtn.Font = Enum.Font.GothamBold
+plusBtn.TextSize = 16
+plusBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+plusBtn.Text = "+"
+plusBtn.Parent = frame
+local pc = Instance.new("UICorner")
+pc.CornerRadius = UDim.new(0, 6)
+pc.Parent = plusBtn
+
+local openBtn = Instance.new("TextButton")
+openBtn.Name = "OpenPets"
+openBtn.Size = UDim2.new(1, -20, 0, 32)
+openBtn.Position = UDim2.fromOffset(10, 142)
+openBtn.BackgroundColor3 = Color3.fromRGB(70, 130, 200)
+openBtn.BorderSizePixel = 0
+openBtn.Font = Enum.Font.GothamBold
+openBtn.TextSize = 13
+openBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+openBtn.Text = "Открыть Петы"
+openBtn.Parent = frame
+local oc = Instance.new("UICorner")
+oc.CornerRadius = UDim.new(0, 6)
+oc.Parent = openBtn
+
+local note = Instance.new("TextLabel")
+note.Name = "Note"
+note.Size = UDim2.new(1, -20, 0, 28)
+note.Position = UDim2.fromOffset(10, 180)
+note.BackgroundTransparency = 1
+note.Font = Enum.Font.Gotham
+note.TextSize = 10
+note.TextXAlignment = Enum.TextXAlignment.Left
+note.TextColor3 = Color3.fromRGB(150, 150, 155)
+note.TextWrapped = true
+note.Text = "Клиентский визуал: видно только тебе, бонусов нет, после релога пропадает."
+note.Parent = frame
+
+local function refresh()
+    if cfg.active then
+        toggleBtn.Text = "Grumz: ВКЛ"
+        toggleBtn.BackgroundColor3 = Color3.fromRGB(40, 150, 70)
+        status.Text = string.format("Grumz x%d — локально", cfg.count)
+    else
+        toggleBtn.Text = "Grumz: ВЫКЛ"
+        toggleBtn.BackgroundColor3 = Color3.fromRGB(70, 70, 75)
+        status.Text = "выключено"
+    end
+    countLabel.Text = "x" .. tostring(cfg.count)
+end
+
+toggleBtn.Activated:Connect(function()
+    cfg.active = not cfg.active
+    saveCfg()
+    if cfg.active then
+        inject()
+    else
+        stripFakes()
+    end
+    refresh()
+end)
+
+minusBtn.Activated:Connect(function()
+    cfg.count = math.clamp(cfg.count - 1, 1, 6)
+    saveCfg()
+    if cfg.active then
+        inject()
+    end
+    refresh()
+end)
+
+plusBtn.Activated:Connect(function()
+    cfg.count = math.clamp(cfg.count + 1, 1, 6)
+    saveCfg()
+    if cfg.active then
+        inject()
+    end
+    refresh()
+end)
+
+openBtn.Activated:Connect(function()
+    local comp = lp:FindFirstChild("PlayerGui") and lp.PlayerGui:FindFirstChild("CompanionUI")
+    if comp then
+        comp.Enabled = true
+    else
+        warn("[GRUMZ] CompanionUI not found")
+    end
+end)
+
+unloadBtn.Activated:Connect(function()
+    if getgenv and getgenv().__StrongmanGrumzPet_Unload then
+        getgenv().__StrongmanGrumzPet_Unload()
+    end
+end)
+
+local dragging, dragStart, frameStart = false, nil, nil
+title.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        frameStart = frame.Position
+    end
+end)
+title.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - dragStart
+        frame.Position = UDim2.new(frameStart.X.Scale, frameStart.X.Offset + delta.X, frameStart.Y.Scale, frameStart.Y.Offset + delta.Y)
+    end
+end)
+
+local vu = game:GetService("VirtualUser")
+local afkConn = lp.Idled:Connect(function()
+    pcall(function()
+        vu:CaptureController()
+        vu:ClickButton2(Vector2.new())
+    end)
+end)
+
+local function unload()
+    pcall(stripFakes)
+    if afkConn then
+        afkConn:Disconnect()
+    end
+    if gui then
+        gui:Destroy()
+    end
+    if getgenv then
+        getgenv().__StrongmanGrumzPet_Unload = nil
+    end
+end
+getgenv().__StrongmanGrumzPet_Unload = unload
+
+refresh()
+if cfg.active then
+    inject()
+end
