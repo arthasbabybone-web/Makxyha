@@ -1,6 +1,7 @@
 -- Strongman Simulator: Trade Unlock (обход TradeBannedPets / LockedPets в трейде)
 -- Клиентский патч ListTradeItems + ручное добавление в активный трейд.
 -- GUI + Unload + сохранение настроек + Anti-AFK. Только свой аккаунт.
+-- Адаптивный масштаб GUI под телефон + перетаскивание пальцем + сворачивание.
 
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
@@ -170,26 +171,42 @@ local gui = new("ScreenGui", {
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 }, parent)
 
+local BODY_W, BODY_H = 360, 472
 local body = new("Frame", {
-	Size = UDim2.fromOffset(360, 420),
-	Position = UDim2.new(0.5, -180, 0.5, -210),
+	Size = UDim2.fromOffset(BODY_W, BODY_H),
+	Position = UDim2.new(0.5, 0, 0.5, 0),
+	AnchorPoint = Vector2.new(0.5, 0.5),
 	BackgroundColor3 = Color3.fromRGB(24, 26, 33),
 	BorderSizePixel = 0,
 }, gui)
 new("UICorner", { CornerRadius = UDim.new(0, 10) }, body)
 new("UIStroke", { Color = Color3.fromRGB(255, 170, 70), Thickness = 1 }, body)
 
+local minimized = false
+local bodyScale = new("UIScale", { Scale = 1 }, body)
+local function updateGuiScale()
+	local cam = workspace.CurrentCamera
+	local vp = (cam and cam.ViewportSize) or Vector2.new(1280, 720)
+	local margin = 20
+	local h = minimized and 38 or BODY_H
+	local sx = (vp.X - margin * 2) / BODY_W
+	local sy = (vp.Y - margin * 2) / h
+	bodyScale.Scale = math.clamp(math.min(sx, sy, 1.25), 0.5, 1.25)
+end
+updateGuiScale()
+
 local header = new("Frame", {
-	Size = UDim2.new(1, 0, 0, 34),
+	Size = UDim2.new(1, 0, 0, 38),
 	BackgroundColor3 = Color3.fromRGB(34, 38, 48),
 	BorderSizePixel = 0,
+	Active = true,
 }, body)
 new("UICorner", { CornerRadius = UDim.new(0, 10) }, header)
 
-new("TextLabel", {
+local titleLabel = new("TextLabel", {
 	BackgroundTransparency = 1,
 	Position = UDim2.fromOffset(12, 0),
-	Size = UDim2.new(1, -110, 1, 0),
+	Size = UDim2.new(1, -160, 1, 0),
 	Text = "Strongman: Trade Unlock",
 	TextColor3 = Color3.fromRGB(245, 248, 252),
 	TextXAlignment = Enum.TextXAlignment.Left,
@@ -199,8 +216,8 @@ new("TextLabel", {
 
 local unloadBtn = new("TextButton", {
 	Text = "unload",
-	Size = UDim2.fromOffset(76, 24),
-	Position = UDim2.new(1, -86, 0, 5),
+	Size = UDim2.fromOffset(80, 26),
+	Position = UDim2.new(1, -90, 0, 6),
 	BackgroundColor3 = Color3.fromRGB(160, 55, 55),
 	TextColor3 = Color3.fromRGB(255, 255, 255),
 	Font = Enum.Font.GothamBold,
@@ -208,20 +225,46 @@ local unloadBtn = new("TextButton", {
 }, header)
 new("UICorner", { CornerRadius = UDim.new(0, 6) }, unloadBtn)
 
+local minBtn = new("TextButton", {
+	Text = "—",
+	Size = UDim2.fromOffset(30, 26),
+	Position = UDim2.new(1, -124, 0, 6),
+	BackgroundColor3 = Color3.fromRGB(70, 80, 95),
+	TextColor3 = Color3.fromRGB(255, 255, 255),
+	Font = Enum.Font.GothamBold,
+	TextSize = 16,
+}, header)
+new("UICorner", { CornerRadius = UDim.new(0, 6) }, minBtn)
+
+local function setMinimized(v)
+	minimized = v
+	for _, c in ipairs(body:GetChildren()) do
+		if c ~= header and c:IsA("GuiObject") then
+			c.Visible = not minimized
+		end
+	end
+	body.Size = UDim2.fromOffset(BODY_W, minimized and 38 or BODY_H)
+	minBtn.Text = minimized and "+" or "—"
+	updateGuiScale()
+end
+minBtn.MouseButton1Click:Connect(function()
+	setMinimized(not minimized)
+end)
+
 local toggleBtn = new("TextButton", {
-	Position = UDim2.fromOffset(14, 44),
-	Size = UDim2.new(1, -28, 0, 32),
+	Position = UDim2.fromOffset(14, 46),
+	Size = UDim2.new(1, -28, 0, 34),
 	BackgroundColor3 = Color3.fromRGB(40, 150, 90),
 	Text = "Разблокировка OP/лок петов в трейде: ВКЛ",
 	TextColor3 = Color3.fromRGB(255, 255, 255),
 	Font = Enum.Font.GothamBold,
-	TextSize = 13,
+	TextSize = 14,
 }, body)
 new("UICorner", { CornerRadius = UDim.new(0, 6) }, toggleBtn)
 
 local status = new("TextLabel", {
 	BackgroundTransparency = 1,
-	Position = UDim2.fromOffset(14, 84),
+	Position = UDim2.fromOffset(14, 88),
 	Size = UDim2.new(1, -28, 0, 44),
 	Text = "",
 	TextColor3 = Color3.fromRGB(180, 220, 200),
@@ -233,8 +276,8 @@ local status = new("TextLabel", {
 }, body)
 
 local listFrame = new("ScrollingFrame", {
-	Position = UDim2.fromOffset(14, 134),
-	Size = UDim2.new(1, -28, 1, -182),
+	Position = UDim2.fromOffset(14, 136),
+	Size = UDim2.new(1, -28, 1, -184),
 	BackgroundColor3 = Color3.fromRGB(32, 35, 45),
 	BorderSizePixel = 0,
 	ScrollBarThickness = 4,
@@ -275,26 +318,36 @@ local function addLog(text)
 	logLabel.Text = table.concat(logs, "\n")
 end
 
--- drag
-local dragging, dragStart, startPos
-header.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		dragging = true
-		dragStart = input.Position
-		startPos = body.Position
-		input.Changed:Connect(function()
-			if input.UserInputState == Enum.UserInputState.End then
-				dragging = false
+-- drag (мышь + тач, отслеживаем конкретный InputObject)
+local function beginDrag(input)
+	if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+		return
+	end
+	local startInputPos = input.Position
+	local startBodyPos = body.Position
+	local moveConn
+	moveConn = input.Changed:Connect(function()
+		if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancel then
+			if moveConn then
+				moveConn:Disconnect()
+				moveConn = nil
 			end
-		end)
-	end
-end)
-UserInputService.InputChanged:Connect(function(input)
-	if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-		local d = input.Position - dragStart
-		body.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-	end
-end)
+			return
+		end
+		local d = input.Position - startInputPos
+		body.Position = UDim2.new(startBodyPos.X.Scale, startBodyPos.X.Offset + d.X, startBodyPos.Y.Scale, startBodyPos.Y.Offset + d.Y)
+		local vp = (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
+		local abs = body.AbsolutePosition
+		local sz = body.AbsoluteSize
+		local cx = math.clamp(abs.X, 0, math.max(0, vp.X - sz.X))
+		local cy = math.clamp(abs.Y, 0, math.max(0, vp.Y - sz.Y))
+		if cx ~= abs.X or cy ~= abs.Y then
+			body.Position = UDim2.new(body.Position.X.Scale, body.Position.X.Offset + (cx - abs.X), body.Position.Y.Scale, body.Position.Y.Offset + (cy - abs.Y))
+		end
+	end)
+end
+header.InputBegan:Connect(beginDrag)
+titleLabel.InputBegan:Connect(beginDrag)
 
 local destroyed = false
 local conns = {}
@@ -424,6 +477,7 @@ end
 refreshConn = task.spawn(function()
 	while not destroyed do
 		pcall(refreshStatus)
+		pcall(updateGuiScale)
 		task.wait(0.5)
 	end
 end)
